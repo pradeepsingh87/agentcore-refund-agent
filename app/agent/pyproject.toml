@@ -1,0 +1,16 @@
+[project]
+name = "refund-agent"
+version = "0.1.0"
+description = "Production-style refund agent: Strands + AgentCore Runtime, Gateway (MCP), Policy, Guardrails and Evaluations"
+requires-python = ">=3.10"
+dependencies = [
+    "strands-agents>=1.10",
+    "bedrock-agentcore>=1.0",
+    "mcp>=1.9",
+    "mcp-proxy-for-aws>=1.0",
+    "pyyaml>=6.0",
+    "boto3>=1.40",
+]
+
+[tool.agentcore]
+entrypoint = "main.py"

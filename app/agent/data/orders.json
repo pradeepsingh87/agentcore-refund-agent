@@ -1,0 +1,14 @@
+{
+  "orders": {
+    "ORD-1001": {"customer": "C-501", "total": 89.99, "status": "delivered", "days_since_delivery": 4, "items": ["Wireless mouse"]},
+    "ORD-1002": {"customer": "C-502", "total": 349.00, "status": "delivered", "days_since_delivery": 10, "items": ["Noise-cancelling headphones"]},
+    "ORD-1003": {"customer": "C-503", "total": 45.50, "status": "delivered", "days_since_delivery": 41, "items": ["Phone case", "Screen protector"]},
+    "ORD-1004": {"customer": "C-504", "total": 129.00, "status": "in_transit", "days_since_delivery": null, "items": ["Mechanical keyboard"]}
+  },
+  "policy_kb": [
+    {"id": "P1", "title": "Refund window", "text": "Delivered orders can be refunded within 30 days of delivery."},
+    {"id": "P2", "title": "Automatic refund limit", "text": "Refunds up to $200 can be issued automatically. Larger refunds need a human reviewer."},
+    {"id": "P3", "title": "Orders in transit", "text": "Orders still in transit cannot be refunded; offer to cancel or wait for delivery."},
+    {"id": "P4", "title": "Partial refunds", "text": "A refund can never exceed the order total. Partial refunds are allowed."}
+  ]
+}

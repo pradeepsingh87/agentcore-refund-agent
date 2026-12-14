@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+# Refund Agent configuration
+#
+# Every value can be overridden with an environment variable using the
+# ${VAR:-default} syntax, so one file serves local, CI and production.
+# Point the agent at a different file with AGENT_CONFIG=path/to/file.yaml
+# ---------------------------------------------------------------------------
+
+agent:
+  name: refund-agent
+  system_prompt_file: prompts/system.md
+  region: ${AWS_REGION:-us-east-1}
+
+model:
+  # Any Bedrock model or inference profile ID you have access to.
+  model_id: ${MODEL_ID:-us.anthropic.claude-sonnet-4-5-20250929-v1:0}
+  temperature: 0.1
+  max_tokens: 2048
+
+tools:
+  # local   -> Python tools in app/agent/tools (no AWS tool infra needed)
+  # gateway -> tools discovered from an AgentCore Gateway over MCP
+  mode: ${TOOLS_MODE:-local}
+  gateway:
+    url: ${GATEWAY_URL:-}
+    # iam    -> SigV4-signed requests (needs mcp-proxy-for-aws)
+    # bearer -> OAuth access token from GATEWAY_TOKEN
+    auth: ${GATEWAY_AUTH:-iam}
+    token: ${GATEWAY_TOKEN:-}
+  # Only these tool names (without the Gateway target prefix) are exposed
+  # to the model. Empty list = expose everything discovered.
+  allowlist: [lookup_order, search_refund_policy, issue_refund]
+
+guardrail:
+  enabled: ${GUARDRAIL_ENABLED:-false}
+  id: ${GUARDRAIL_ID:-}
+  version: ${GUARDRAIL_VERSION:-1}
+  # Redact the user's input in history when the guardrail intervenes.
+  redact_input: true
+
+policy:
+  # Local mirror of the AgentCore Policy (Cedar) rule in policy/refund_policy.cedar.
+  # The Gateway enforces the real rule; this mirror gives defense in depth
+  # and lets you test the same behavior offline and in CI.
+  enforce_locally: true
+  max_refund_amount: ${MAX_REFUND_AMOUNT:-200}
+  refund_window_days: 30
+  required_role: refund-agent
+
+memory:
+  enabled: ${MEMORY_ENABLED:-false}
+  memory_id: ${AGENTCORE_MEMORY_ID:-}
+
+observability:
+  # Emits one JSON line per tool call (picked up by CloudWatch on AgentCore).
+  audit_log: true

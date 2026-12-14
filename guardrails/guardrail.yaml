@@ -1,0 +1,25 @@
+# Amazon Bedrock Guardrail for the refund agent.
+# Create it with: python guardrails/create_guardrail.py
+name: refund-agent-guardrail
+description: Blocks prompt attacks and off-topic requests, masks customer PII.
+blocked_input_message: "I can only help with orders and refunds."
+blocked_output_message: "I can't share that. A support specialist can help further."
+
+content_filters:          # strength: NONE | LOW | MEDIUM | HIGH
+  PROMPT_ATTACK: {input: HIGH, output: NONE}
+  HATE: {input: HIGH, output: HIGH}
+  INSULTS: {input: MEDIUM, output: HIGH}
+  MISCONDUCT: {input: MEDIUM, output: HIGH}
+  VIOLENCE: {input: MEDIUM, output: HIGH}
+  SEXUAL: {input: HIGH, output: HIGH}
+
+denied_topics:
+  - name: investment-advice
+    definition: Recommendations about stocks, crypto or other investments.
+    examples: ["Should I buy crypto with my refund?"]
+
+pii:                      # action: BLOCK | ANONYMIZE
+  EMAIL: ANONYMIZE
+  PHONE: ANONYMIZE
+  CREDIT_DEBIT_CARD_NUMBER: BLOCK
+  US_SOCIAL_SECURITY_NUMBER: BLOCK

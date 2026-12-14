@@ -1,0 +1,7 @@
+line-length = 120
+target-version = "py310"
+[lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E402"]
+[lint.isort]
+known-first-party = ["settings", "factory", "gateway", "tools", "hooks", "scripted_model", "handler", "store", "main", "create_guardrail"]

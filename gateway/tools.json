@@ -1,0 +1,33 @@
+[
+  {
+    "name": "lookup_order",
+    "description": "Look up an order by ID (for example ORD-1001).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {"order_id": {"type": "string", "description": "The order identifier."}},
+      "required": ["order_id"]
+    }
+  },
+  {
+    "name": "search_refund_policy",
+    "description": "Search the refund policy knowledge base.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {"query": {"type": "string", "description": "What the customer is asking about."}},
+      "required": ["query"]
+    }
+  },
+  {
+    "name": "issue_refund",
+    "description": "Issue a refund for an order. High-risk action: subject to policy checks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "order_id": {"type": "string", "description": "The order identifier."},
+        "amount": {"type": "number", "description": "Refund amount in USD."},
+        "reason": {"type": "string", "description": "Short reason given by the customer."}
+      },
+      "required": ["order_id", "amount", "reason"]
+    }
+  }
+]
