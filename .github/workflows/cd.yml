@@ -1,0 +1,230 @@
+name: CD (manual deploy to AWS)
+
+# Manually triggered deployment of the refund agent.
+#
+# Repository secrets (Settings > Secrets and variables > Actions > Secrets):
+#   AWS_ACCESS_KEY_ID           required  deploy identity's access key
+#   AWS_SECRET_ACCESS_KEY       required  deploy identity's secret key
+#   AWS_SESSION_TOKEN           optional  only for temporary keys (they expire, usually within hours)
+#   LAMBDA_EXECUTION_ROLE_ARN   required when deploying the Lambda tools target
+#   GATEWAY_URL                 optional  AgentCore Gateway MCP endpoint; switches the agent to gateway mode
+#   GUARDRAIL_ID                optional  existing guardrail to attach when not updating it in this run
+#
+# Optional GitHub Environments named "staging" and "production" let you add
+# required reviewers and environment-scoped secrets; the job runs in the one you pick.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [staging, production]
+        default: staging
+      aws_region:
+        description: AWS Region
+        type: string
+        default: us-east-1
+      model_id:
+        description: Bedrock model or inference profile ID
+        type: string
+        default: us.anthropic.claude-sonnet-4-5-20250929-v1:0
+      deploy_guardrail:
+        description: Create or update the Bedrock Guardrail and publish a new version
+        type: boolean
+        default: false
+      deploy_lambda:
+        description: Deploy the Gateway Lambda tools target
+        type: boolean
+        default: true
+      deploy_runtime:
+        description: Deploy the agent to AgentCore Runtime
+        type: boolean
+        default: true
+      run_smoke_test:
+        description: Invoke the deployed agent once after deploying
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ inputs.aws_region }}
+  LAMBDA_FUNCTION_NAME: refund-tools-${{ inputs.environment }}
+  AGENT_PROJECT: RefundAgent${{ inputs.environment == 'production' && 'Prod' || 'Staging' }}
+
+jobs:
+  gate:
+    name: Tests and offline evals must pass
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+      - run: python evals/run_evals.py --min-pass-rate 1.0
+
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    needs: gate
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check required secrets
+        env:
+          HAS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID != '' && secrets.AWS_SECRET_ACCESS_KEY != '' }}
+          HAS_LAMBDA_ROLE: ${{ secrets.LAMBDA_EXECUTION_ROLE_ARN != '' }}
+          DEPLOY_LAMBDA: ${{ inputs.deploy_lambda }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::error::Add AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY as repository secrets."; exit 1
+          fi
+          if [ "$DEPLOY_LAMBDA" = "true" ] && [ "$HAS_LAMBDA_ROLE" != "true" ]; then
+            echo "::error::Add the LAMBDA_EXECUTION_ROLE_ARN secret, or untick deploy_lambda."; exit 1
+          fi
+
+      - name: Configure AWS credentials from repository secrets
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Show deploy identity
+        run: aws sts get-caller-identity --query '{Account:Account,Arn:Arn}' --output table
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml boto3
+
+      # --- Guardrail -----------------------------------------------------------
+      - name: Create or update the Bedrock Guardrail
+        id: guardrail
+        env:
+          EXISTING_GUARDRAIL_ID: ${{ secrets.GUARDRAIL_ID }}
+          DEPLOY_GUARDRAIL: ${{ inputs.deploy_guardrail }}
+        run: |
+          if [ "$DEPLOY_GUARDRAIL" = "true" ]; then
+            out="$(python guardrails/create_guardrail.py --region "$AWS_REGION")"
+            echo "$out"
+            id="$(echo "$out" | sed -n 's/^export GUARDRAIL_ID=//p')"
+            ver="$(echo "$out" | sed -n 's/^export GUARDRAIL_VERSION=//p')"
+          else
+            id="$EXISTING_GUARDRAIL_ID"
+            ver=""
+            if [ -n "$id" ]; then
+              # shellcheck disable=SC2016  # backticks are JMESPath literals, not shell
+              ver="$(aws bedrock list-guardrails --guardrail-identifier "$id" \
+                      --query 'max_by(guardrails[?version!=`DRAFT`], &to_number(version)).version' --output text)"
+            fi
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          if [ -n "$id" ]; then echo "Guardrail $id version $ver"; else echo "No guardrail: agent runs without one."; fi
+
+      # --- Gateway Lambda tools target ----------------------------------------
+      - name: Package the Lambda tools target
+        if: inputs.deploy_lambda
+        run: make package-lambda
+
+      - name: Deploy the Lambda tools target
+        if: inputs.deploy_lambda
+        env:
+          LAMBDA_ROLE: ${{ secrets.LAMBDA_EXECUTION_ROLE_ARN }}
+        run: |
+          ZIP=fileb://build/refund-tools-lambda.zip
+          if aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" >/dev/null 2>&1; then
+            aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --zip-file "$ZIP" --publish >/dev/null
+            aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
+            aws lambda update-function-configuration --function-name "$LAMBDA_FUNCTION_NAME" \
+              --environment "Variables={ORDERS_DATA_FILE=/var/task/orders.json}" >/dev/null
+          else
+            aws lambda create-function --function-name "$LAMBDA_FUNCTION_NAME" \
+              --runtime python3.12 --architectures arm64 --handler handler.lambda_handler \
+              --role "$LAMBDA_ROLE" --zip-file "$ZIP" --timeout 15 --memory-size 256 \
+              --environment "Variables={ORDERS_DATA_FILE=/var/task/orders.json}" --publish >/dev/null
+          fi
+          aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
+          echo "### Lambda deployed" >> "$GITHUB_STEP_SUMMARY"
+          aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" \
+            --query 'Configuration.FunctionArn' --output text | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # --- AgentCore Runtime ---------------------------------------------------
+      - name: Write runtime configuration (no secrets)
+        if: inputs.deploy_runtime
+        env:
+          GATEWAY_URL: ${{ secrets.GATEWAY_URL }}
+          MODEL_ID: ${{ inputs.model_id }}
+          GUARDRAIL_ID: ${{ steps.guardrail.outputs.id }}
+          GUARDRAIL_VERSION: ${{ steps.guardrail.outputs.version }}
+        run: |
+          f=app/agent/config/runtime.env
+          {
+            echo "# Written by cd.yml for ${{ inputs.environment }} at $(date -u +%FT%TZ)"
+            echo "AWS_REGION=$AWS_REGION"
+            echo "MODEL_ID=$MODEL_ID"
+            if [ -n "$GATEWAY_URL" ]; then
+              echo "TOOLS_MODE=gateway"; echo "GATEWAY_URL=$GATEWAY_URL"; echo "GATEWAY_AUTH=iam"
+            else
+              echo "TOOLS_MODE=local"
+            fi
+            if [ -n "$GUARDRAIL_ID" ]; then
+              echo "GUARDRAIL_ENABLED=true"; echo "GUARDRAIL_ID=$GUARDRAIL_ID"; echo "GUARDRAIL_VERSION=${GUARDRAIL_VERSION:-1}"
+            fi
+          } > "$f"
+          cat "$f"
+
+      - uses: actions/setup-node@v4
+        if: inputs.deploy_runtime
+        with:
+          node-version: "20"
+
+      - uses: astral-sh/setup-uv@v6
+        if: inputs.deploy_runtime
+
+      - name: Install the AgentCore CLI
+        if: inputs.deploy_runtime
+        run: |
+          npm install -g @aws/agentcore
+          agentcore --version
+
+      - name: Assemble the AgentCore project
+        if: inputs.deploy_runtime
+        run: |
+          mkdir -p deploy && cd deploy
+          agentcore create --name "$AGENT_PROJECT" --template agent-python-strands
+          rm -rf "$AGENT_PROJECT/app/agent"
+          cp -r ../app/agent "$AGENT_PROJECT/app/agent"
+          cd "$AGENT_PROJECT"
+          agentcore build
+
+      - name: Deploy to AgentCore Runtime
+        if: inputs.deploy_runtime
+        working-directory: deploy/${{ env.AGENT_PROJECT }}
+        run: |
+          agentcore deploy --yes
+          agentcore status | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test the deployed agent
+        if: inputs.deploy_runtime && inputs.run_smoke_test
+        working-directory: deploy/${{ env.AGENT_PROJECT }}
+        run: |
+          out="$(agentcore invoke --runtime agent \
+                  --payload '{"prompt":"What is your refund policy for orders still in transit?"}')"
+          echo "$out"
+          echo "$out" | grep -qi "transit" || { echo "::error::Smoke test answer did not mention transit."; exit 1; }
+          { echo "### Smoke test"; echo '```'; echo "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
