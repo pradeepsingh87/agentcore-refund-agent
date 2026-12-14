@@ -28,7 +28,7 @@ User ─▶ AgentCore Runtime (Strands agent)
 git clone <this repo> && cd agentcore-refund-agent
 python -m venv .venv && source .venv/bin/activate
 make install
-make test     # 32 unit + end-to-end tests through the real Strands loop
+make test     # 35 unit + end-to-end tests through the real Strands loop
 make evals    # golden-set evaluation with a scripted model
 ```
 
@@ -111,6 +111,22 @@ overridden by environment variable (see [`.env.example`](.env.example)). Invalid
 |---|---|---|
 | `ci.yml` | push, PR | Ruff lint · tests on Python 3.10/3.12/3.13 with an 80% coverage gate · offline evals at 100% · tool schema, guardrail dry run, Lambda packaging |
 | `live-evals.yml` | manual, weekly | Golden set against real Bedrock via GitHub OIDC, gate 80%. Set repo variable `AWS_ROLE_ARN` to enable; skips otherwise. |
+| `cd.yml` | manual only | Re-runs tests and offline evals, then deploys with AWS keys from repository secrets: Guardrail (optional), the Gateway Lambda target, and the agent on AgentCore Runtime, then a smoke test. |
+
+### Deploying with `cd.yml`
+
+Add these under **Settings → Secrets and variables → Actions → Secrets**, then run **Actions → CD (manual deploy to AWS) → Run workflow**:
+
+| Secret | Needed | What it is |
+|---|---|---|
+| `AWS_ACCESS_KEY_ID` | always | Access key of the deploy identity |
+| `AWS_SECRET_ACCESS_KEY` | always | Its secret key |
+| `AWS_SESSION_TOKEN` | only for temporary keys | Session token; temporary keys expire, so prefer a dedicated deploy user's keys or OIDC |
+| `LAMBDA_EXECUTION_ROLE_ARN` | when deploying the Lambda | Role the tools Lambda runs as (basic execution permissions) |
+| `GATEWAY_URL` | optional | AgentCore Gateway MCP endpoint; when set, the agent uses gateway mode |
+| `GUARDRAIL_ID` | optional | Existing guardrail to attach when the run does not create one |
+
+The workflow writes non-secret settings (model, gateway URL, guardrail id) to `app/agent/config/runtime.env` inside the deployment; real environment variables always override it. Create GitHub Environments named `staging` and `production` to require an approval before a deploy runs.
 
 ## Repository layout
 
